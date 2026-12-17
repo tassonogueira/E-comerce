@@ -1,0 +1,283 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: {uid} (Auth UID)
+    // Fields:
+    //   - uid: string (required) - Auth UID
+    //   - name: string (required, 2-100 chars) - Full name
+    //   - email: string (required, format) - Email address
+    //   - whatsapp: string (required, 10-15 chars) - Phone number
+    //   - role: string (optional) - 'admin' or 'client'
+    //   - createdAt: timestamp (optional)
+    //   - updatedAt: timestamp (required)
+    //
+    // Collection: products
+    // Document ID: {productId} (SKU)
+    // Fields:
+    //   - id: string (required) - SKU
+    //   - name: string (required) - Name
+    //   - brand: string (required) - Brand
+    //   - shortDescription: string (optional)
+    //   - fullDescription: string (optional)
+    //   - category: string (required) - Category
+    //   - price: number (required) - Price
+    //   - promotionalPrice: number (optional)
+    //   - stock: number (required)
+    //   - sku: string (required)
+    //   - image: string (required) - Image URL
+    //   - secondaryImages: list (optional)
+    //   - status: string (required) - 'active' or 'inactive'
+    //   - featured: boolean (optional)
+    //   - createdAt: timestamp (required)
+    //   - updatedAt: timestamp (required)
+    //
+    // Collection: coupons
+    // Document ID: {couponId}
+    // Fields:
+    //   - name: string (required)
+    //   - code: string (required)
+    //   - discountType: string (required) - 'percentage' or 'fixed'
+    //   - value: number (required)
+    //   - status: string (required) - 'active' or 'inactive'
+    //
+    // Collection: orders
+    // Document ID: {orderId}
+    // Fields:
+    //   - userId: string (required)
+    //   - total: number (required)
+    //   - status: string (required)
+    //   - customerName: string (required)
+    //   - customerEmail: string (required)
+    //
+    // Collection: collaborator_invites
+    // Document ID: {email} (lowercase)
+    // Fields:
+    //   - email: string (required)
+    //   - permissions: map (required)
+    //   - createdAt: timestamp (required)
+    //
+    // Collection: activity_logs
+    // Document ID: {logId}
+    // Fields:
+    //   - id: string (required)
+    //   - userId: string (required)
+    //   - userName: string (required)
+    //   - userEmail: string (required)
+    //   - action: string (required)
+    //   - details: string (required)
+    //   - timestamp: timestamp (required)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && 
+             (isMainAdmin() ||
+              (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+               get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' &&
+               (!('status' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) || 
+                get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status != 'pausado')));
+    }
+
+    function isMainAdmin() {
+      return isAuthenticated() && 
+             'email' in request.auth.token &&
+             request.auth.token.email_verified == true &&
+             (request.auth.token.email.lower() == "admin@example.com" ||
+              request.auth.token.email.lower() == "admin@example.com");
+    }
+
+    function isEligibleCollaborator(email) {
+      return exists(/databases/$(database)/documents/collaborator_invites/$(email.lower())) &&
+             (!('status' in get(/databases/$(database)/documents/collaborator_invites/$(email.lower())).data) || 
+              get(/databases/$(database)/documents/collaborator_invites/$(email.lower())).data.status != 'pausado');
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'name', 'email', 'updatedAt']) &&
+             data.uid == request.auth.uid &&
+             data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+             isValidEmail(data.email) &&
+             (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() >= 10 && data.whatsapp.size() <= 20)) &&
+             (!('phone' in data) || (data.phone is string && data.phone.size() >= 10 && data.phone.size() <= 20)) &&
+             (!('cpf' in data) || (data.cpf is string && data.cpf.size() >= 11 && data.cpf.size() <= 14)) &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll(['id', 'name', 'brand', 'category', 'price', 'stock', 'sku', 'image', 'status', 'createdAt', 'updatedAt']) &&
+             data.id is string && data.id.size() > 0 &&
+             data.name is string && data.name.size() > 0 &&
+             data.brand is string && data.brand.size() > 0 &&
+             data.category is string && data.category.size() > 0 &&
+             data.price is number && data.price >= 0 &&
+             data.stock is number && data.stock >= 0 &&
+             data.sku is string && data.sku.size() > 0 &&
+             data.image is string && data.image.size() > 0 &&
+             data.status in ['active', 'inactive'] &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidCoupon(data) {
+      return data.keys().hasAll(['name', 'code', 'discountType', 'value', 'status']) &&
+             data.name is string && data.name.size() > 0 &&
+             data.code is string && data.code.size() > 0 &&
+             data.discountType in ['percentage', 'fixed'] &&
+             data.value is number && data.value >= 0 &&
+             data.status in ['active', 'inactive'];
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll(['userId', 'items', 'total', 'status', 'customerName', 'customerEmail', 'address', 'createdAt', 'updatedAt']) &&
+             data.userId is string &&
+             data.items is list &&
+             data.total is number && data.total >= 0 &&
+             data.status is string &&
+             data.customerName is string &&
+             isValidEmail(data.customerEmail) &&
+             data.address is map &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidActivityLog(data) {
+      return data.keys().hasAll(['id', 'userId', 'userName', 'userEmail', 'action', 'details', 'timestamp']) &&
+             data.id is string &&
+             data.userId is string &&
+             data.userName is string &&
+             isValidEmail(data.userEmail) &&
+             data.action is string &&
+             data.details is string &&
+             data.timestamp is timestamp;
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+
+    match /products/{productId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /categories/{categoryId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /brands/{brandId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /coupons/{couponId} {
+      allow read: if isAdmin();
+      allow create, update, delete: if isAdmin() && isValidCoupon(request.resource.data);
+    }
+
+    match /orders/{orderId} {
+      allow read: if isAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
+      allow create: if isAuthenticated() && isValidOrder(request.resource.data) && request.resource.data.userId == request.auth.uid;
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    match /abandoned_carts/{cartId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /settings/{settingId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin() || (isAuthenticated() && resource.data.email.lower() == request.auth.token.email.lower());
+      allow create: if isOwner(userId) && isValidUser(request.resource.data) && 
+                      (
+                        (!('role' in request.resource.data) || request.resource.data.role == 'client') ||
+                        (request.resource.data.role == 'admin' && isEligibleCollaborator(request.resource.data.email))
+                      ) &&
+                      (!('loyaltyPoints' in request.resource.data) || request.resource.data.loyaltyPoints == 0) &&
+                      (!('loyaltyTier' in request.resource.data) || request.resource.data.loyaltyTier == 'bronze');
+      allow update: if (isOwner(userId) && isValidUser(request.resource.data) && 
+                        (
+                          (!('role' in request.resource.data) || request.resource.data.role == resource.data.role) ||
+                          (request.resource.data.role == 'admin' && isEligibleCollaborator(request.resource.data.email))
+                        ) &&
+                        (!('loyaltyPoints' in request.resource.data) || request.resource.data.loyaltyPoints == resource.data.loyaltyPoints) &&
+                        (!('loyaltyTier' in request.resource.data) || request.resource.data.loyaltyTier == resource.data.loyaltyTier)) || 
+                       (isAdmin() && (
+                         request.resource.data.role == resource.data.role || isMainAdmin()
+                       ));
+      allow delete: if isAdmin() || (isAuthenticated() && resource.data.email.lower() == request.auth.token.email.lower() && resource.data.status == 'pending');
+    }
+
+    match /collaborator_invites/{email} {
+      allow read: if isAuthenticated() && (request.auth.token.email.lower() == email.lower() || isAdmin());
+      allow write: if isMainAdmin();
+    }
+
+    match /favorites/{favoriteId} {
+      allow read: if isAuthenticated() && resource.data.userId == request.auth.uid;
+      allow create: if isAuthenticated() && 
+                     request.resource.data.userId == request.auth.uid &&
+                     request.resource.data.productId is string &&
+                     favoriteId == request.auth.uid + "_" + request.resource.data.productId;
+      allow delete: if isAuthenticated() && resource.data.userId == request.auth.uid;
+    }
+
+    match /reviews/{reviewId} {
+      allow read: if true;
+      allow create: if isAuthenticated() && 
+                     request.resource.data.userId == request.auth.uid &&
+                     request.resource.data.productId is string &&
+                     request.resource.data.rating is number &&
+                     request.resource.data.rating >= 1 &&
+                     request.resource.data.rating <= 5 &&
+                     request.resource.data.comment is string &&
+                     request.resource.data.comment.size() <= 1000;
+      allow update, delete: if isAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
+    }
+
+    match /campaigns/{campaignId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /notes/{noteId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /activity_logs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() && isValidActivityLog(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /{path=**} {
+      allow read, write: if false;
+    }
+  }
+}
